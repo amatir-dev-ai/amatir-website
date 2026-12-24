@@ -1,23 +1,20 @@
 /**
  * generate-sitemap.js
- * Runs after `vite build` — fetches all published blogs from MongoDB
- * and writes dist/sitemap.xml with static pages + dynamic blog URLs.
+ * Runs after `vite build` — fetches all published blogs from the live
+ * Render API and writes dist/sitemap.xml with static + dynamic blog URLs.
  *
- * Usage: node generate-sitemap.js
- * Called automatically via `npm run build` (see package.json).
+ * No MongoDB connection needed — works on any machine with internet access.
+ * Usage: node generate-sitemap.js  (called via npm run build automatically)
  */
 
-import { MongoClient } from 'mongodb';
 import { writeFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import dotenv from 'dotenv';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-dotenv.config({ path: join(__dirname, '.env') });
 
-const MONGODB_URI = process.env.MONGODB_URI;
-const BASE_URL = 'https://www.amatir.org';
+const API_BASE = 'https://amatir-website.onrender.com/api';
+const SITE_BASE = 'https://www.amatir.org';
 
 const STATIC_PAGES = [
   '/',
@@ -48,74 +45,69 @@ function escapeXml(str) {
     .replace(/'/g, '&apos;');
 }
 
-async function generate() {
-  if (!MONGODB_URI) {
-    console.warn('[sitemap] MONGODB_URI not set — writing static-only sitemap');
-    writeStaticOnly();
-    return;
+async function fetchAllBlogs() {
+  let page = 1;
+  const all = [];
+
+  while (true) {
+    const url = `${API_BASE}/blogs?limit=50&page=${page}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`API responded ${res.status} for ${url}`);
+    const data = await res.json();
+    all.push(...data.blogs);
+    if (!data.pagination.hasNext) break;
+    page++;
   }
 
-  const client = new MongoClient(MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
-
-  try {
-    await client.connect();
-    const db = client.db(); // uses DB name from connection string
-    const blogs = await db
-      .collection('blogs')
-      .find(
-        { status: 'published' },
-        { projection: { slug: 1, updatedAt: 1, publishedAt: 1 } }
-      )
-      .sort({ publishedAt: -1 })
-      .toArray();
-
-    const staticEntries = STATIC_PAGES.map(
-      (path) => `  <url>\n    <loc>${BASE_URL}${path}</loc>\n  </url>`
-    ).join('\n');
-
-    const blogEntries = blogs
-      .map(({ slug, updatedAt, publishedAt }) => {
-        const dateStr = (updatedAt || publishedAt || new Date())
-          .toISOString()
-          .split('T')[0];
-        return (
-          `  <url>\n` +
-          `    <loc>${BASE_URL}/blogs/${escapeXml(slug)}</loc>\n` +
-          `    <lastmod>${dateStr}</lastmod>\n` +
-          `  </url>`
-        );
-      })
-      .join('\n');
-
-    writeXml(staticEntries, blogEntries);
-    console.log(`[sitemap] ✓ Written ${blogs.length} blog(s) → dist/sitemap.xml`);
-  } catch (err) {
-    console.warn(`[sitemap] MongoDB unreachable (${err.message}) — writing static-only sitemap`);
-    writeStaticOnly();
-  } finally {
-    await client.close().catch(() => { });
-  }
+  return all;
 }
 
-function writeStaticOnly() {
+function buildXml(blogs) {
   const staticEntries = STATIC_PAGES.map(
-    (path) => `  <url>\n    <loc>${BASE_URL}${path}</loc>\n  </url>`
+    (p) => `  <url>\n    <loc>${SITE_BASE}${p}</loc>\n  </url>`
   ).join('\n');
-  writeXml(staticEntries, '');
-  console.log('[sitemap] ✓ Written static-only → dist/sitemap.xml');
-}
 
-function writeXml(staticEntries, blogEntries) {
-  const parts = [
+  const blogEntries = blogs
+    .map(({ slug, updatedAt, publishedAt }) => {
+      const lastmod = (updatedAt || publishedAt || new Date())
+        .toString()
+        .startsWith('2')                          // already a string from JSON
+        ? (updatedAt || publishedAt).split('T')[0]
+        : new Date().toISOString().split('T')[0];
+
+      return (
+        `  <url>\n` +
+        `    <loc>${SITE_BASE}/blogs/${escapeXml(slug)}</loc>\n` +
+        `    <lastmod>${lastmod}</lastmod>\n` +
+        `  </url>`
+      );
+    })
+    .join('\n');
+
+  return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
     staticEntries,
-  ];
-  if (blogEntries) parts.push(blogEntries);
-  parts.push('</urlset>', '');
+    blogEntries,
+    '</urlset>',
+    '',
+  ].join('\n');
+}
 
+async function generate() {
+  let blogs = [];
+
+  try {
+    blogs = await fetchAllBlogs();
+    console.log(`[sitemap] Fetched ${blogs.length} published blog(s) from API`);
+  } catch (err) {
+    console.warn(`[sitemap] API unreachable (${err.message}) — writing static-only sitemap`);
+  }
+
+  const xml = buildXml(blogs);
   const outPath = join(__dirname, 'dist', 'sitemap.xml');
-  writeFileSync(outPath, parts.join('\n'), 'utf-8');
+  writeFileSync(outPath, xml, 'utf-8');
+  console.log(`[sitemap] ✓ dist/sitemap.xml written (${blogs.length} blogs + ${STATIC_PAGES.length} static pages)`);
 }
 
 generate();
