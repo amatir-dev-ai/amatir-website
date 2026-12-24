@@ -7,6 +7,7 @@ import { connectDB } from './db.js';
 import authRoutes from './routes/auth.js';
 import blogRoutes from './routes/blogs.js';
 import admissionLeadsRoutes from './routes/admissionLeads.js'; // Google Sheet only — no MongoDB
+import sitemapRoutes from './routes/sitemap.js';
 
 // Load .env from the project root (one level up from /server/)
 const __filename = fileURLToPath(import.meta.url);
@@ -54,6 +55,7 @@ app.use('/api', (_req, res, next) => {
 app.use('/api/auth', authRoutes);
 app.use('/api/blogs', blogRoutes);
 app.use('/api/admission-leads', admissionLeadsRoutes);
+app.use('/sitemap.xml', sitemapRoutes);
 
 // Health check
 app.get('/api/health', (_req, res) => {
